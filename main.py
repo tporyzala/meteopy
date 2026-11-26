@@ -1633,9 +1633,11 @@ def render_route_waypoint_controls(waypoints):
         st.info('Click the route map to add at least two waypoints.')
 
 
-def route_start_default():
-    now = pd.Timestamp.now().ceil('h')
-    return now.to_pydatetime().replace(second=0, microsecond=0)
+def route_local_now():
+    # The browser reports the number of minutes from local time to UTC.
+    offset_minutes = getattr(st.context, 'timezone_offset', None) or 0
+    utc_now = pd.Timestamp.now('UTC').tz_localize(None)
+    return utc_now - pd.Timedelta(minutes=offset_minutes)
 
 
 def route_end_default(waypoints, start_dt):
@@ -1732,11 +1734,11 @@ def initialize_bounded_date_state(key, default_value, min_date, max_date):
     return st.session_state[key]
 
 
-def render_route_timing_controls(waypoints):
-    default_start = route_start_default()
+def render_route_timing_controls(waypoints, route_now):
+    default_start = route_now.ceil('h').to_pydatetime()
     default_end = route_end_default(waypoints, default_start)
-    route_date_min = pd.Timestamp.now().date()
-    route_date_max = (pd.Timestamp.now() + pd.Timedelta(days=15)).date()
+    route_date_min = route_now.date()
+    route_date_max = route_date_min + timedelta(days=15)
     default_start_date = initialize_bounded_date_state(
         'route_start_date',
         default_start.date(),
@@ -2279,14 +2281,11 @@ def fetch_and_store_route_weather(
     route_path_label,
     route_profile,
     openrouteservice_api_key,
+    route_now,
 ):
     if len(waypoints) < 2:
         raise ValueError(
             'Add at least two route waypoints before fetching route weather.')
-
-    if pd.Timestamp(start_dt) < pd.Timestamp.now() - pd.Timedelta(hours=1):
-        raise ValueError(
-            'Route start time must be in the current forecast window.')
 
     route_path = resolve_route_path(
         waypoints,
@@ -2311,7 +2310,7 @@ def fetch_and_store_route_weather(
         forced_points=waypoints,
         forced_distances=waypoint_distances,
     )
-    forecast_days = route_forecast_days_needed(waypoint_etas[-1])
+    forecast_days = route_forecast_days_needed(waypoint_etas[-1], now=route_now)
     forecasts = fetch_route_forecasts(
         route_sample_geometry, forecast_days=forecast_days)
 
@@ -2405,8 +2404,9 @@ def render_route_weather_tool():
     clear_stale_route_path_cache(route_path_label)
     render_route_map(waypoints, route_path_label)
     render_route_waypoint_controls(waypoints)
+    route_now = route_local_now()
     start_dt, end_dt, spacing_km, max_samples, anchor_times = render_route_timing_controls(
-        waypoints)
+        waypoints, route_now)
 
     if st.button(
         'Fetch Route Weather',
@@ -2426,6 +2426,7 @@ def render_route_weather_tool():
                 route_path_label,
                 route_profile,
                 openrouteservice_api_key,
+                route_now,
             )
             st.rerun()
         except (RuntimeError, ValueError, RouteWeatherError) as e:

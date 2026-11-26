@@ -7,6 +7,8 @@ from unittest.mock import Mock, patch
 
 import pandas as pd
 import requests
+import streamlit as st
+from streamlit.testing.v1 import AppTest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +21,7 @@ if "meteopy" not in sys.modules:
 from meteopy.RouteWeather.RouteWeather import (
     OPENROUTESERVICE_DIRECTIONS_API_URL,
     ROUTE_FORECAST_API_URL,
+    ROUTE_PLOT_VARIABLES,
     RouteWeatherError,
     attach_route_sample_etas,
     build_hourly_timeline,
@@ -37,6 +40,56 @@ from meteopy.RouteWeather.RouteWeather import (
     route_sun_daily,
     sample_route,
 )
+
+
+class RouteWeatherAppTests(unittest.TestCase):
+    def test_fetches_same_day_route_when_server_is_on_next_date(self):
+        utc_now = pd.Timestamp("2026-11-27 01:30")
+        start = pd.Timestamp("2026-11-26 15:00")
+        end = pd.Timestamp("2026-11-26 19:00")
+        forecast = {
+            "hourly": pd.DataFrame({
+                "time": pd.date_range(start, end, freq="h"),
+                **dict.fromkeys(ROUTE_PLOT_VARIABLES, 0.0),
+            }),
+            "elevation": 100.0,
+        }
+        app = AppTest.from_file(str(ROOT / "main.py"))
+        app.query_params["tool"] = "route"
+        app.session_state["route_waypoints"] = [
+            {"lat": 33.7658, "lng": -118.1665},
+            {"lat": 34.8507, "lng": -119.1741},
+        ]
+
+        with (
+            patch.object(
+                pd.Timestamp, "now", side_effect=lambda tz=None: utc_now.tz_localize(tz)
+            ),
+            patch.object(type(st.context), "timezone_offset", 480, create=True),
+            patch.multiple(
+                sys.modules["meteopy"],
+                create=True,
+                fetch_rainviewer_radar_frames=Mock(return_value=[]),
+                RainViewerRadarAnimation=Mock(),
+            ),
+            patch(
+                "meteopy.RouteWeather.RouteWeather.fetch_route_forecasts",
+                side_effect=lambda samples, forecast_days: [forecast] * len(samples),
+            ) as fetch,
+        ):
+            app.run()
+            self.assertEqual(start.date(), app.date_input(key="route_start_date").value)
+            app.time_input(key="route_start_time").set_value(start.time())
+            app.date_input(key="route_end_date").set_value(end.date())
+            app.time_input(key="route_end_time").set_value(end.time())
+            app.button(key="fetch_route_weather").click().run()
+
+        self.assertFalse(app.exception, [item.message for item in app.exception])
+        self.assertFalse(app.error, [item.value for item in app.error])
+        fetch.assert_called_once()
+        self.assertEqual(2, fetch.call_args.kwargs["forecast_days"])
+        schedule = app.session_state["route_waypoint_schedule"]
+        self.assertEqual([start, end], schedule["ETA"].tolist())
 
 
 class RouteGeometryTests(unittest.TestCase):
