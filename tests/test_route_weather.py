@@ -19,7 +19,6 @@ if "meteopy" not in sys.modules:
     sys.modules["meteopy"] = package
 
 from meteopy.RouteWeather.RouteWeather import (
-    OPENROUTESERVICE_DIRECTIONS_API_URL,
     ROUTE_FORECAST_API_URL,
     ROUTE_PLOT_VARIABLES,
     RouteWeatherError,
@@ -579,7 +578,7 @@ class RouteForecastParsingTests(unittest.TestCase):
         mock_post.assert_called_once()
         args, kwargs = mock_post.call_args
         self.assertEqual(
-            (OPENROUTESERVICE_DIRECTIONS_API_URL.format(profile="foot-hiking"),),
+            ("https://api.heigit.org/openrouteservice/v2/directions/foot-hiking/geojson",),
             args,
         )
         self.assertEqual(

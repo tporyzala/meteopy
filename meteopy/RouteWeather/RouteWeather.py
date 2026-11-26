@@ -8,7 +8,7 @@ import requests
 
 ROUTE_FORECAST_API_URL = "https://api.open-meteo.com/v1/forecast"
 OPENROUTESERVICE_DIRECTIONS_API_URL = (
-    "https://api.openrouteservice.org/v2/directions/{profile}/geojson"
+    "https://api.heigit.org/openrouteservice/v2/directions/{profile}/geojson"
 )
 
 OPENROUTESERVICE_PROFILES = {
