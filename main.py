@@ -32,6 +32,7 @@ from meteopy.RouteWeather.RouteWeather import (
     route_sun_daily,
     sample_route,
 )
+from meteopy.utils.units import KM_PER_MILE, display_measurement, weather_for_display
 
 st.set_page_config(layout='wide', page_title='Point Weather Forecasting')
 
@@ -301,7 +302,7 @@ def daily_weather_card_image(date, icon_uri, description, high='', low=''):
         svg.encode('utf-8')).decode('ascii')
 
 
-def add_daily_forecast_header(figure, forecast):
+def add_daily_forecast_header(figure, forecast, unit_system='metric'):
     daily = forecast.get('daily')
     plot_range = daily_forecast_range(daily)
     if plot_range is None:
@@ -317,7 +318,8 @@ def add_daily_forecast_header(figure, forecast):
     )
 
     daily_units = forecast.get('daily_units', {})
-    temperature_unit = daily_units.get('temperature_2m_max') or ''
+    temperature_unit = daily_units.get('temperature_2m_max') or '°C'
+    low_unit = daily_units.get('temperature_2m_min') or temperature_unit
     wind_unit = daily_units.get(
         'windspeed_10m_max', daily_units.get('wind_speed_10m_max', 'km/h'))
 
@@ -337,8 +339,10 @@ def add_daily_forecast_header(figure, forecast):
         low = day.get('temperature_2m_min')
         high_label = low_label = ''
         if not pd.isna(high) and not pd.isna(low):
-            high_label = f'{float(high):.0f}{temperature_unit}'
-            low_label = f'{float(low):.0f}{temperature_unit}'
+            high, high_suffix = display_measurement(float(high), temperature_unit, unit_system)
+            low, low_suffix = display_measurement(float(low), low_unit, unit_system)
+            high_label = f'{high:.0f}{high_suffix}'
+            low_label = f'{low:.0f}{low_suffix}'
         figure.add_layout_image(
             source=daily_weather_card_image(
                 start, weather_icon_data_uri(icon_name), description,
@@ -354,6 +358,12 @@ def add_daily_forecast_header(figure, forecast):
             sizey=header_height,
             sizing='stretch',
         )
+
+
+def hover_value_with_unit(figure, trace):
+    axis_id = trace.yaxis or 'y'
+    unit = figure.layout['yaxis' + axis_id[1:]].ticksuffix
+    return '%{y:.2~f}' + (f' {unit.strip()}' if unit else '')
 
 
 def apply_value_box_hover(figure):
@@ -409,7 +419,7 @@ def apply_value_box_hover(figure):
         color = hover_colors.get(
             trace.name, fallback_colors[index % len(fallback_colors)])
         trace.update(
-            hovertemplate='%{y:.2~f}<extra></extra>',
+            hovertemplate=hover_value_with_unit(figure, trace) + '<extra></extra>',
             hoverlabel=dict(
                 bgcolor=color,
                 bordercolor=color,
@@ -480,12 +490,14 @@ def configure_forecast_hover(figure, hourly, temperature_columns):
     return figure
 
 
-def make_forecast_plot(df, aq=None):
+def make_forecast_plot(df, aq=None, unit_system='metric'):
     # Subplots (forecast)
 
-    df_hourly = df['hourly']
+    df_hourly, hourly_units = weather_for_display(
+        df['hourly'], df.get('hourly_units', {}), unit_system)
     df_daily = df.get('daily', pd.DataFrame())
-    hourly_units = df.get('hourly_units', {})
+    freezing, _ = display_measurement(0, '°C', unit_system)
+    snow_depth = df_hourly['snowfall'] * (10 if hourly_units['snowfall'] == 'cm' else 1)
 
     f_fig = make_subplots(
         rows=6,
@@ -523,7 +535,7 @@ def make_forecast_plot(df, aq=None):
     )
 
     f_fig.add_hline(
-        y=0, row=1, col=1, opacity=0.5, line=dict(color='rgb(0,0,255)')
+        y=freezing, row=1, col=1, opacity=0.5, line=dict(color='rgb(0,0,255)')
     )
 
     f_fig.add_trace(
@@ -570,7 +582,7 @@ def make_forecast_plot(df, aq=None):
 
     f_fig.add_trace(
         go.Bar(
-            x=df_hourly['time'], y=df_hourly['snowfall']*10, name='Snow', legendgroup='3',
+            x=df_hourly['time'], y=snow_depth, name='Snow', legendgroup='3',
         ),
         secondary_y=False, row=4, col=1,
     )
@@ -694,6 +706,7 @@ def make_forecast_plot(df, aq=None):
             'rangemode': 'nonnegative',
             'showgrid': False,
             'showticklabels': False,
+            'ticksuffix': hourly_units['surface_pressure'],
         },
         'yaxis7': {
             'anchor': 'x4',
@@ -735,15 +748,17 @@ def make_forecast_plot(df, aq=None):
         df_hourly,
         ['temperature_2m', 'apparent_temperature', 'dew_point_2m'],
     )
-    add_daily_forecast_header(f_fig, df)
+    add_daily_forecast_header(f_fig, df, unit_system)
     return f_fig
 
 
-def make_ensemble_plot(de, df):
+def make_ensemble_plot(de, df, unit_system='metric'):
     # Subplots (ensemble)
 
-    de_hourly = de['hourly']
+    de_hourly, hourly_units = weather_for_display(
+        de['hourly'], de.get('hourly_units', {}), unit_system)
     df_daily = df['daily']
+    freezing, _ = display_measurement(0, '°C', unit_system)
 
     e_fig = make_subplots(
         rows=6,
@@ -773,7 +788,7 @@ def make_ensemble_plot(de, df):
     )
 
     e_fig.add_hline(
-        y=0, row=1, col=1, opacity=0.5, line=dict(color='rgb(0,0,255)')
+        y=freezing, row=1, col=1, opacity=0.5, line=dict(color='rgb(0,0,255)')
     )
 
     dat = pd.DataFrame()
@@ -895,7 +910,7 @@ def make_ensemble_plot(de, df):
         },
         'yaxis': {
             'anchor': 'x',
-            'ticksuffix': de['hourly_units']['apparent_temperature'],
+            'ticksuffix': hourly_units['apparent_temperature'],
             'title': 'Temperature',
         },
         'yaxis2': {
@@ -907,7 +922,7 @@ def make_ensemble_plot(de, df):
         'yaxis3': {
             'anchor': 'x2',
             'range': [0, 100],
-            'ticksuffix': de['hourly_units']['cloud_cover'],
+            'ticksuffix': hourly_units['cloud_cover'],
             'title': 'Cloud Cover',
         },
         'yaxis4': {
@@ -918,7 +933,7 @@ def make_ensemble_plot(de, df):
         },
         'yaxis5': {
             'anchor': 'x3',
-            'ticksuffix': de['hourly_units']['precipitation'],
+            'ticksuffix': hourly_units['precipitation'],
             'rangemode': 'nonnegative',
             'title': 'Precipitation',
         },
@@ -930,7 +945,7 @@ def make_ensemble_plot(de, df):
         },
         'yaxis7': {
             'anchor': 'x4',
-            'ticksuffix': de['hourly_units']['wind_speed_10m'],
+            'ticksuffix': hourly_units['wind_speed_10m'],
             'rangemode': 'nonnegative',
             'title': 'Wind Speed',
         },
@@ -942,7 +957,7 @@ def make_ensemble_plot(de, df):
         },
         'yaxis9': {
             'anchor': 'x5',
-            'ticksuffix': de['hourly_units']['pressure_msl'],
+            'ticksuffix': hourly_units['pressure_msl'],
             'rangemode': 'nonnegative',
             'title': 'Pressure',
         },
@@ -971,12 +986,13 @@ def make_ensemble_plot(de, df):
             if column.startswith('apparent_temperature_')
         ],
     )
-    add_daily_forecast_header(e_fig, df)
+    add_daily_forecast_header(e_fig, df, unit_system)
     return e_fig
 
 
-def make_historical_plot(historical, variables, start_month=1):
-    daily = historical['daily'].copy()
+def make_historical_plot(historical, variables, start_month=1, unit_system='metric'):
+    daily, daily_units = weather_for_display(
+        historical['daily'], historical.get('daily_units', {}), unit_system)
     missing_variables = [
         variable for variable in variables
         if variable not in daily.columns
@@ -1055,7 +1071,7 @@ def make_historical_plot(historical, variables, start_month=1):
         },
         'yaxis': {
             'title': variables[0].replace('_', ' ').title(),
-            'ticksuffix': historical['daily_units'].get(variables[0], ''),
+            'ticksuffix': daily_units.get(variables[0], ''),
         },
         'legend': dict(orientation='h', groupclick='toggleitem'),
     }
@@ -1063,10 +1079,12 @@ def make_historical_plot(historical, variables, start_month=1):
     for row in range(2, row_count + 1):
         layout[f'yaxis{row}'] = {
             'title': variables[row - 1].replace('_', ' ').title(),
-            'ticksuffix': historical['daily_units'].get(variables[row - 1], ''),
+            'ticksuffix': daily_units.get(variables[row - 1], ''),
         }
 
     h_fig.update_layout(**layout)
+    for trace in h_fig.data:
+        trace.hovertemplate = '%{x}<br>' + hover_value_with_unit(h_fig, trace)
     return h_fig
 
 
@@ -1074,7 +1092,8 @@ def render_header(title):
     st.title(title)
 
 
-def create_weather_map(location=None, zoom_start=DEFAULT_MAP_ZOOM, include_radar=True):
+def create_weather_map(location=None, zoom_start=DEFAULT_MAP_ZOOM, include_radar=True,
+                       unit_system='metric'):
     tiles = 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png'
     attr = 'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, <a href="http://viewfinderpanoramas.org">SRTM</a> | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>)'
     weather_map = folium.Map(
@@ -1098,7 +1117,7 @@ def create_weather_map(location=None, zoom_start=DEFAULT_MAP_ZOOM, include_radar
             st.warning(f"Radar overlay unavailable: {e}")
 
     folium.plugins.Geocoder().add_to(weather_map)
-    folium.plugins.LocateControl().add_to(weather_map)
+    folium.plugins.LocateControl(metric=unit_system == 'metric').add_to(weather_map)
     folium.plugins.MousePosition().add_to(weather_map)
     return weather_map
 
@@ -1129,12 +1148,23 @@ def store_point_forecast_location():
         ]
 
 
-def render_point_forecast_tool():
+def store_point_forecast(df, de, aq, unit_system):
+    st.session_state.update(
+        df=df,
+        de=de,
+        aq=aq,
+        f_fig=make_forecast_plot(df, aq, unit_system),
+        e_fig=make_ensemble_plot(de, df, unit_system),
+        point_figure_units=unit_system,
+    )
+
+
+def render_point_forecast_tool(unit_system='metric'):
     render_header('Point Weather Forecasting')
 
     selected_location = st.session_state.get(
         'selected_location', DEFAULT_MAP_CENTER)
-    weather_map = create_weather_map(DEFAULT_MAP_CENTER)
+    weather_map = create_weather_map(DEFAULT_MAP_CENTER, unit_system=unit_system)
     location_marker = create_location_marker(selected_location)
 
     cont1 = st.container(height=400)
@@ -1160,8 +1190,8 @@ def render_point_forecast_tool():
         elevation = elevation_data.get('elevation', [None])[
             0] if 'elevation' in elevation_data else None
         if elevation is not None:
-            elevation_ft = elevation * 3.28084
-            elevation_label = f"{elevation:.1f} m / {elevation_ft:.1f} ft"
+            value, unit = display_measurement(elevation, 'm', unit_system)
+            elevation_label = f"{value:.1f} {unit}"
     except Exception as e:
         elevation_label = 'Error'
         if debug:
@@ -1245,17 +1275,16 @@ def render_point_forecast_tool():
             df = fetch_forcast(latitude, longitude)
             aq = fetch_airquality(latitude, longitude)
             de = fetch_ensemble(latitude, longitude)
-
-            f_fig = make_forecast_plot(df, aq)
-            e_fig = make_ensemble_plot(de, df)
-
-            st.session_state['df'] = df
-            st.session_state['de'] = de
-            st.session_state['aq'] = aq
-            st.session_state['f_fig'] = f_fig
-            st.session_state['e_fig'] = e_fig
+            store_point_forecast(df, de, aq, unit_system)
         except RuntimeError as e:
             st.error(f"Forecast data could not be fetched: {e}")
+
+    if ('df' in st.session_state and 'de' in st.session_state
+            and st.session_state.get('point_figure_units') != unit_system):
+        store_point_forecast(
+            st.session_state['df'], st.session_state['de'],
+            st.session_state.get('aq'), unit_system,
+        )
 
     tabs = ['Forecast', 'Ensemble', 'Historical']
     tab_objs = st.tabs(tabs)
@@ -1263,34 +1292,12 @@ def render_point_forecast_tool():
         with tab_obj:
             if tab_name == 'Forecast':
                 if 'f_fig' in st.session_state:
-                    st.plotly_chart(
-                        configure_forecast_hover(
-                            st.session_state['f_fig'],
-                            st.session_state['df']['hourly'],
-                            [
-                                'temperature_2m',
-                                'apparent_temperature',
-                                'dew_point_2m',
-                            ],
-                        ),
-                        width='stretch',
-                    )
+                    st.plotly_chart(st.session_state['f_fig'], width='stretch')
                 else:
                     st.info('Forecast is ready after you click Fetch Forecast!')
             elif tab_name == 'Ensemble':
                 if 'e_fig' in st.session_state:
-                    st.plotly_chart(
-                        configure_forecast_hover(
-                            st.session_state['e_fig'],
-                            st.session_state['de']['hourly'],
-                            [
-                                column
-                                for column in st.session_state['de']['hourly'].columns
-                                if column.startswith('apparent_temperature_')
-                            ],
-                        ),
-                        width='stretch',
-                    )
+                    st.plotly_chart(st.session_state['e_fig'], width='stretch')
                 else:
                     st.info('Ensemble is ready after you click Fetch Forecast!')
             elif tab_name == 'Historical':
@@ -1316,6 +1323,7 @@ def render_point_forecast_tool():
                 selected_vars = [HISTORICAL_VARIABLE_OPTIONS[label]
                                  for label in selected_labels]
 
+                h_fig = None
                 if st.button(
                     label='Fetch Historical Weather',
                     help='Manual fetch for expensive historical archive data for the current location.',
@@ -1330,10 +1338,8 @@ def render_point_forecast_tool():
                             hist = fetch_historical(
                                 latitude, longitude, selected_vars, years_back)
                             h_fig = make_historical_plot(
-                                hist, selected_vars, start_month)
-
+                                hist, selected_vars, start_month, unit_system)
                             st.session_state['historical'] = hist
-                            st.session_state['h_fig'] = h_fig
                             st.session_state['historical_vars'] = selected_vars
                         except (RuntimeError, ValueError) as e:
                             st.error(
@@ -1350,8 +1356,12 @@ def render_point_forecast_tool():
 
                 if can_plot_historical:
                     try:
-                        st.session_state['h_fig'] = make_historical_plot(
-                            st.session_state['historical'], selected_vars, start_month)
+                        if h_fig is None:
+                            h_fig = make_historical_plot(
+                                st.session_state['historical'], selected_vars,
+                                start_month, unit_system,
+                            )
+                        st.session_state['h_fig'] = h_fig
                     except ValueError as e:
                         can_plot_historical = False
                         st.session_state.pop('h_fig', None)
@@ -1371,7 +1381,6 @@ def render_point_forecast_tool():
 def clear_route_results():
     for key in [
         'route_report',
-        'route_fig',
         'route_units',
         'route_daily',
         'route_samples',
@@ -1517,8 +1526,8 @@ def render_route_path_status(route_path_label, waypoints):
         st.caption('Add at least two waypoints to draw a route.')
 
 
-def render_route_map(waypoints, route_path_label):
-    route_map = create_weather_map(DEFAULT_MAP_CENTER)
+def render_route_map(waypoints, route_path_label, unit_system='metric'):
+    route_map = create_weather_map(DEFAULT_MAP_CENTER, unit_system=unit_system)
 
     with st.container(height=430):
         st_folium(
@@ -1679,7 +1688,36 @@ def initialize_bounded_date_state(key, default_value, min_date, max_date):
     return st.session_state[key]
 
 
-def render_route_timing_controls(waypoints, route_now):
+def store_route_sample_spacing(widget_key, unit_system):
+    spacing = st.session_state[widget_key]
+    if unit_system == 'imperial':
+        spacing *= KM_PER_MILE
+    st.session_state['route_spacing_km'] = max(0.1, min(50.0, spacing))
+
+
+def render_route_sample_spacing(unit_system):
+    # Only user edits write back to the unrounded spacing used by the route.
+    spacing_km = st.session_state.setdefault('route_spacing_km', 10.0)
+    widget_key = f'route_spacing_input_{unit_system}'
+    precision = 2 if unit_system == 'imperial' else 1
+    value, unit = display_measurement(spacing_km, 'km', unit_system)
+    minimum, _ = display_measurement(0.1, 'km', unit_system)
+    maximum, _ = display_measurement(50.0, 'km', unit_system)
+    st.number_input(
+        f'Sample spacing ({unit})',
+        min_value=round(minimum, precision),
+        max_value=round(maximum, precision),
+        value=round(value, precision),
+        step=0.1,
+        format=f'%.{precision}f',
+        key=widget_key,
+        on_change=store_route_sample_spacing,
+        args=(widget_key, unit_system),
+    )
+    return spacing_km
+
+
+def render_route_timing_controls(waypoints, route_now, unit_system='metric'):
     default_start = route_now.ceil('h').to_pydatetime()
     default_end = route_end_default(waypoints, default_start)
     route_date_min = route_now.date()
@@ -1732,15 +1770,7 @@ def render_route_timing_controls(waypoints, route_now):
 
     col1, col2 = st.columns([1, 3])
     with col1:
-        spacing_km = st.number_input(
-            'Sample spacing (km)',
-            min_value=0.1,
-            max_value=50.0,
-            value=10.0,
-            step=0.1,
-            format='%.1f',
-            key='route_spacing_km',
-        )
+        spacing_km = render_route_sample_spacing(unit_system)
     with col2:
         max_samples = st.slider(
             'Max sample points',
@@ -1862,11 +1892,14 @@ def add_route_night_shading(route_fig, route_daily, x_start, x_end):
         previous_sunset = row['sunset']
 
 
-def make_route_plot(report, units, route_daily=None):
-    route_hourly = report.copy()
+def make_route_plot(report, units, route_daily=None, unit_system='metric'):
+    route_hourly, units = weather_for_display(report, units, unit_system)
     x_start = pd.to_datetime(route_hourly['time']).min()
     x_end = pd.to_datetime(route_hourly['time']).max()
     precip_bins = route_precipitation_bins(route_hourly)
+    precip_unit = units['rain']
+    snow_depth = precip_bins['snowfall'] * (10 if units['snowfall'] == 'cm' else 1)
+    freezing, _ = display_measurement(0, '°C', unit_system)
     if 'is_route_sample' in route_hourly.columns:
         route_samples = route_hourly[route_hourly['is_route_sample'].astype(
             bool)]
@@ -1898,7 +1931,11 @@ def make_route_plot(report, units, route_daily=None):
                 line=dict(color='saddlebrown', width=2),
                 fillcolor='rgba(139, 92, 45, 0.22)',
                 customdata=route_hourly[['distance_km']].to_numpy(),
-                hovertemplate='Elevation %{y:.0f} m<br>Distance %{customdata[0]:.2f} km<br>%{x}<extra></extra>',
+                hovertemplate=(
+                    f'Elevation %{{y:.0f}} {units["elevation"]}<br>'
+                    f'Distance %{{customdata[0]:.2f}} {units["distance_km"]}'
+                    '<br>%{x}<extra></extra>'
+                ),
                 legendgroup='profile',
             ),
             secondary_y=False,
@@ -1925,7 +1962,7 @@ def make_route_plot(report, units, route_daily=None):
         secondary_y=False, row=2, col=1,
     )
     route_fig.add_hline(
-        y=0, row=2, col=1, opacity=0.5, line=dict(color='rgb(0,0,255)')
+        y=freezing, row=2, col=1, opacity=0.5, line=dict(color='rgb(0,0,255)')
     )
 
     route_fig.add_trace(
@@ -1960,7 +1997,7 @@ def make_route_plot(report, units, route_daily=None):
             width=60 * 60 * 1000,
             name='Rain',
             legendgroup='3',
-            hovertemplate='Rain %{y:.2f} mm<br>1h bin centered %{x}<extra></extra>',
+            hovertemplate=f'Rain %{{y:.2f}} {precip_unit}<br>1h bin centered %{{x}}<extra></extra>',
         ),
         secondary_y=False, row=5, col=1,
     )
@@ -1971,18 +2008,18 @@ def make_route_plot(report, units, route_daily=None):
             width=60 * 60 * 1000,
             name='Shower',
             legendgroup='3',
-            hovertemplate='Showers %{y:.2f} mm<br>1h bin centered %{x}<extra></extra>',
+            hovertemplate=f'Showers %{{y:.2f}} {precip_unit}<br>1h bin centered %{{x}}<extra></extra>',
         ),
         secondary_y=False, row=5, col=1,
     )
     route_fig.add_trace(
         go.Bar(
             x=precip_bins['time'],
-            y=precip_bins['snowfall'] * 10,
+            y=snow_depth,
             width=60 * 60 * 1000,
             name='Snow',
             legendgroup='3',
-            hovertemplate='Snow %{y:.2f} mm water equiv. x10<br>1h bin centered %{x}<extra></extra>',
+            hovertemplate=f'Snow depth %{{y:.2f}} {precip_unit}<br>1h bin centered %{{x}}<extra></extra>',
         ),
         secondary_y=False, row=5, col=1,
     )
@@ -2027,7 +2064,6 @@ def make_route_plot(report, units, route_daily=None):
                 name=name,
                 legendgroup='route_samples',
                 showlegend=False,
-                hovertemplate=f'{name}<br>%{{x}}<br>%{{y}}<extra></extra>',
             ),
             secondary_y=secondary_y,
             row=row,
@@ -2049,7 +2085,7 @@ def make_route_plot(report, units, route_daily=None):
         route_fig.update_xaxes(showticklabels=True, range=[
                                x_start, x_end], row=row, col=1)
     route_fig.update_yaxes(title_text='Elevation',
-                           ticksuffix='m', row=1, col=1, secondary_y=False)
+                           ticksuffix=units['elevation'], row=1, col=1, secondary_y=False)
     route_fig.update_yaxes(title_text='Temperature', ticksuffix=units.get(
         'temperature_2m', ''), row=2, col=1, secondary_y=False)
     route_fig.update_yaxes(title_text='Relative Humidity %', ticksuffix=units.get(
@@ -2057,6 +2093,7 @@ def make_route_plot(report, units, route_daily=None):
     route_fig.update_yaxes(title_text='Precipitation &</br></br> Cloud Cover %', ticksuffix=units.get(
         'precipitation_probability', ''), range=[0, 100], row=4, col=1, secondary_y=False)
     route_fig.update_yaxes(
+        ticksuffix=units['surface_pressure'],
         rangemode='nonnegative', showgrid=False, showticklabels=False,
         row=4, col=1, secondary_y=True)
     route_fig.update_yaxes(title_text='Precipitation', ticksuffix=units.get(
@@ -2067,11 +2104,18 @@ def make_route_plot(report, units, route_daily=None):
         'wind_speed_10m', ''), rangemode='nonnegative', row=6, col=1, secondary_y=False)
     route_fig.update_yaxes(
         showgrid=False, showticklabels=False, row=6, col=1, secondary_y=True)
+    for trace in route_fig.data:
+        if trace.hovertemplate is None:
+            trace.hovertemplate = (
+                f'{trace.name}<br>%{{x}}<br>'
+                + hover_value_with_unit(route_fig, trace)
+                + '<extra></extra>'
+            )
     return route_fig
 
 
-def format_route_report_table(report):
-    table = report.copy()
+def format_route_report_table(report, units=None, unit_system='metric'):
+    table, units = weather_for_display(report, units or {}, unit_system)
     table['time'] = pd.to_datetime(
         table['time']).dt.strftime('%Y-%m-%d %H:%M:%S')
     columns = [
@@ -2105,20 +2149,20 @@ def format_route_report_table(report):
             'time': 'Time',
             'is_route_sample': 'Sample',
             'waypoint': 'Waypoint',
-            'distance_km': 'Distance km',
-            'elevation': 'Elevation m',
+            'distance_km': f'Distance {units["distance_km"]}',
+            'elevation': f'Elevation {units["elevation"]}',
             'lat': 'Latitude',
             'lng': 'Longitude',
-            'temperature_2m': 'Temp C',
-            'apparent_temperature': 'Feels Like C',
+            'temperature_2m': f'Temp {units["temperature_2m"]}',
+            'apparent_temperature': f'Feels Like {units["apparent_temperature"]}',
             'precipitation_probability': 'Precip %',
-            'rain': 'Rain mm',
-            'showers': 'Showers mm',
-            'snowfall': 'Snowfall cm',
-            'wind_speed_10m': 'Wind km/h',
-            'wind_gusts_10m': 'Gusts km/h',
+            'rain': f'Rain {units["rain"]}',
+            'showers': f'Showers {units["showers"]}',
+            'snowfall': f'Snowfall {units["snowfall"]}',
+            'wind_speed_10m': f'Wind {units["wind_speed_10m"]}',
+            'wind_gusts_10m': f'Gusts {units["wind_gusts_10m"]}',
             'uv_index': 'UV',
-            'visibility': 'Visibility m',
+            'visibility': f'Visibility {units["visibility"]}',
             'hazards': 'Hazards',
         }
     )
@@ -2186,7 +2230,6 @@ def store_route_report_from_cache(waypoints, start_dt, end_dt, anchor_times):
         st.session_state['route_forecasts'],
     )
     route_daily = route_sun_daily(st.session_state['route_forecasts'])
-    route_fig = make_route_plot(report, units, route_daily)
 
     total_distance = waypoint_distances[-1] if waypoint_distances else cumulative_route_distances(
         waypoints)[-1]
@@ -2196,7 +2239,6 @@ def store_route_report_from_cache(waypoints, start_dt, end_dt, anchor_times):
     st.session_state['route_units'] = units
     st.session_state['route_daily'] = route_daily
     st.session_state['route_samples'] = route_samples
-    st.session_state['route_fig'] = route_fig
     st.session_state['route_waypoint_schedule'] = pd.DataFrame(
         {
             'Waypoint': list(range(1, len(waypoints) + 1)),
@@ -2295,7 +2337,7 @@ def sync_cached_route_report(waypoints, start_dt, end_dt, spacing_km, max_sample
         st.warning(f"Route timing could not be re-interpolated: {e}")
 
 
-def render_route_results():
+def render_route_results(unit_system='metric'):
     if 'route_report' not in st.session_state:
         return
 
@@ -2310,7 +2352,8 @@ def render_route_results():
 
     col1, col2, col3, col4 = st.columns(4)
     with col1:
-        st.metric('Distance', f"{summary['distance_km']:.1f} km")
+        distance, unit = display_measurement(summary['distance_km'], 'km', unit_system)
+        st.metric('Distance', f'{distance:.1f} {unit}')
     with col2:
         st.metric('Duration', f"{summary['duration_hours']:.1f} hr")
     with col3:
@@ -2319,7 +2362,10 @@ def render_route_results():
         st.metric('Finish', pd.Timestamp(
             summary['finish_time']).strftime('%Y-%m-%d %H:%M'))
 
-    st.plotly_chart(st.session_state['route_fig'], width='stretch')
+    report = st.session_state['route_report']
+    units = st.session_state['route_units']
+    route_fig = make_route_plot(report, units, st.session_state['route_daily'], unit_system)
+    st.plotly_chart(route_fig, width='stretch')
 
     if 'route_waypoint_schedule' in st.session_state:
         waypoint_schedule = st.session_state['route_waypoint_schedule'].copy()
@@ -2328,18 +2374,21 @@ def render_route_results():
         waypoint_schedule[['Latitude', 'Longitude']] = waypoint_schedule[[
             'Latitude', 'Longitude']].round(5)
         if 'Distance km' in waypoint_schedule.columns:
-            waypoint_schedule['Distance km'] = waypoint_schedule['Distance km'].round(
-                2)
+            distance, unit = display_measurement(
+                waypoint_schedule['Distance km'], 'km', unit_system)
+            waypoint_schedule['Distance km'] = distance.round(2)
+            waypoint_schedule = waypoint_schedule.rename(
+                columns={'Distance km': f'Distance {unit}'})
         st.dataframe(waypoint_schedule, width='stretch', hide_index=True)
 
     st.dataframe(
-        format_route_report_table(st.session_state['route_report']),
+        format_route_report_table(report, units, unit_system),
         width='stretch',
         hide_index=True,
     )
 
 
-def render_route_weather_tool():
+def render_route_weather_tool(unit_system='metric'):
     render_header('Route Weather')
 
     st.session_state.setdefault('route_waypoints', [])
@@ -2347,11 +2396,11 @@ def render_route_weather_tool():
 
     route_path_label, route_profile, openrouteservice_api_key = render_route_path_controls()
     clear_stale_route_path_cache(route_path_label)
-    render_route_map(waypoints, route_path_label)
+    render_route_map(waypoints, route_path_label, unit_system)
     render_route_waypoint_controls(waypoints)
     route_now = route_local_now()
     start_dt, end_dt, spacing_km, max_samples, anchor_times = render_route_timing_controls(
-        waypoints, route_now)
+        waypoints, route_now, unit_system)
 
     if st.button(
         'Fetch Route Weather',
@@ -2388,7 +2437,7 @@ def render_route_weather_tool():
             route_path_label,
         )
 
-    render_route_results()
+    render_route_results(unit_system)
 
 
 def sidebar_graphic_data_uri():
@@ -2479,19 +2528,30 @@ def render_sidebar_navigation(active_tool_key):
             {graphic_html}
             <div class="tool-sidebar-title">Meteopy</div>
         </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    units = st.sidebar.segmented_control(
+        'Units', ['Metric', 'Imperial'], default='Metric',
+        required=True, key='units', bind='query-params',
+    )
+    units_query = '&amp;units=Imperial' if units == 'Imperial' else ''
+    st.sidebar.markdown(
+        f"""
         <nav class="tool-sidebar-nav" aria-label="Weather tools">
-            <a class="tool-sidebar-link {point_active}" href="?tool=point" target="_self">Point Forecast</a>
-            <a class="tool-sidebar-link {route_active}" href="?tool=route" target="_self">Route Weather</a>
+            <a class="tool-sidebar-link {point_active}" href="?tool=point{units_query}" target="_self">Point Forecast</a>
+            <a class="tool-sidebar-link {route_active}" href="?tool=route{units_query}" target="_self">Route Weather</a>
         </nav>
         """,
         unsafe_allow_html=True,
     )
+    return (units or 'Metric').lower()
 
 
 tool_key = selected_tool_key()
-render_sidebar_navigation(tool_key)
+unit_system = render_sidebar_navigation(tool_key)
 
 if tool_key == 'route':
-    render_route_weather_tool()
+    render_route_weather_tool(unit_system)
 else:
-    render_point_forecast_tool()
+    render_point_forecast_tool(unit_system)

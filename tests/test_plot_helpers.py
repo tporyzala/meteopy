@@ -9,6 +9,8 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
+from meteopy.utils.units import display_measurement, weather_for_display
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -16,7 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 class PlotHelperTests(unittest.TestCase):
     def test_value_box_hover_uses_colored_number_labels_across_subplots(self):
         apply_value_box_hover = self._load_function(
-            "apply_value_box_hover")
+            "apply_value_box_hover",
+            {"hover_value_with_unit": self._load_function("hover_value_with_unit")},
+        )
         figure = make_subplots(rows=2, cols=1, shared_xaxes=True)
         figure.add_trace(go.Scatter(
             x=["2026-09-07 13:00"], y=[79], name="Temperature"),
@@ -24,6 +28,7 @@ class PlotHelperTests(unittest.TestCase):
         figure.add_trace(go.Scatter(
             x=["2026-09-07 13:00"], y=[67], name="Dewpoint"),
             row=2, col=1)
+        figure.update_yaxes(ticksuffix="°F")
 
         apply_value_box_hover(figure)
 
@@ -41,7 +46,7 @@ class PlotHelperTests(unittest.TestCase):
             self.assertTrue(axis.showspikes)
             self.assertEqual("across", axis.spikemode)
         self.assertEqual(
-            "%{y:.2~f}<extra></extra>", figure.data[0].hovertemplate)
+            "%{y:.2~f} °F<extra></extra>", figure.data[0].hovertemplate)
         self.assertEqual("#b91c1c", figure.data[0].hoverlabel.bgcolor)
         self.assertEqual("#4d7c0f", figure.data[1].hoverlabel.bgcolor)
 
@@ -72,6 +77,7 @@ class PlotHelperTests(unittest.TestCase):
             "add_daily_forecast_header",
             {
                 "FORECAST_HEADER_HEIGHT": 118,
+                "display_measurement": display_measurement,
                 "daily_forecast_range": self._load_function("daily_forecast_range"),
                 "daily_weather_symbol": self._load_function("daily_weather_symbol"),
                 "daily_weather_card_image": self._load_function(
@@ -93,7 +99,8 @@ class PlotHelperTests(unittest.TestCase):
         })
 
         add_daily_forecast_header(
-            figure, {"daily": daily, "daily_units": {"temperature_2m_max": "°C"}}
+            figure, {"daily": daily, "daily_units": {"temperature_2m_max": "°C"}},
+            unit_system="imperial",
         )
 
         first, second = figure.layout.images
@@ -111,7 +118,33 @@ class PlotHelperTests(unittest.TestCase):
         svg = base64.b64decode(first.source.split(",", 1)[1]).decode("utf-8")
         self.assertIn("Sun 09/06", svg)
         self.assertIn("Sunny", svg)
-        self.assertIn("25°C / 19°C", svg)
+        self.assertIn("77°F / 66°F", svg)
+
+    def test_weather_display_converts_member_series_and_preserves_metric_values(self):
+        metric = pd.DataFrame({
+            "apparent_temperature_member01": [0.0, np.nan],
+            "precipitation": [25.4, 0.0],
+            "snowfall": [2.54, 0.0],
+            "wind_speed_10m": [1.609344, 0.0],
+            "surface_pressure": [1013.25, np.nan],
+            "visibility": [1609.344, np.nan],
+            "precipitation_probability": [100, 0],
+        })
+
+        shown, labels = weather_for_display(metric, {}, "imperial")
+
+        self.assertEqual(32, shown.loc[0, "apparent_temperature_member01"])
+        self.assertTrue(pd.isna(shown.loc[1, "apparent_temperature_member01"]))
+        self.assertEqual("°F", labels["apparent_temperature"])
+        self.assertAlmostEqual(1, shown.loc[0, "precipitation"])
+        self.assertAlmostEqual(1, shown.loc[0, "snowfall"])
+        self.assertAlmostEqual(1, shown.loc[0, "wind_speed_10m"])
+        self.assertAlmostEqual(29.92, shown.loc[0, "surface_pressure"], places=2)
+        self.assertAlmostEqual(1, shown.loc[0, "visibility"])
+        self.assertEqual("mi", labels["visibility"])
+        self.assertEqual(100, shown.loc[0, "precipitation_probability"])
+        self.assertEqual(0, metric.loc[0, "apparent_temperature_member01"])
+        self.assertEqual(2.54, metric.loc[0, "snowfall"])
 
     def test_daily_weather_symbol_maps_wmo_conditions(self):
         daily_weather_symbol = self._load_function("daily_weather_symbol")
@@ -210,7 +243,7 @@ class PlotHelperTests(unittest.TestCase):
 
     @staticmethod
     def _load_function(name, extra_namespace=None):
-        tree = ast.parse((ROOT / "main.py").read_text())
+        tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8"))
         function_node = next(
             node for node in tree.body
             if isinstance(node, ast.FunctionDef) and node.name == name
