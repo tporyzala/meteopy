@@ -367,6 +367,26 @@ def hover_value_with_unit(figure, trace):
     return '%{y:.2~f}' + (f' {unit.strip()}' if unit else '')
 
 
+def make_percentile_band(bounds):
+    # Close a separate polygon for each run of available bounds.
+    gaps = bounds.isna().any(axis=1)
+    band_dates, band_values = [], []
+    for _, segment in bounds.groupby(gaps.cumsum()):
+        segment = segment.dropna()
+        if len(segment) < 2:
+            continue
+        band_dates.extend([*segment.index, *segment.index[::-1], None])
+        band_values.extend([*segment[0.90], *segment[0.10].iloc[::-1], None])
+    if not band_dates:
+        return None
+    return go.Scatter(
+        x=band_dates, y=band_values, mode='lines', name='P10–P90 band',
+        line=dict(color='rgba(84, 120, 153, 0.66)', width=1),
+        hoverinfo='skip', fill='toself', fillcolor='rgba(111, 146, 180, 0.30)',
+        legendrank=1, zorder=0,
+    )
+
+
 def apply_value_box_hover(figure):
     hover_colors = {
         'Temperature': '#b91c1c',
@@ -384,6 +404,8 @@ def apply_value_box_hover(figure):
         'PM2.5': '#991b1b',
         'PM10': '#c2410c',
         'AQI': '#7e22ce',
+        'Ensemble mean': '#b91c1c',
+        'Ensemble P10–P90': '#547899',
     }
     fallback_colors = [
         '#2563eb', '#64748b', '#0284c7',
@@ -415,12 +437,14 @@ def apply_value_box_hover(figure):
     )
 
     for index, trace in enumerate(figure.data):
-        if getattr(trace, 'meta', None) == 'forecast-hover-time':
+        if trace.hoverinfo == 'skip' or trace.meta == 'forecast-hover-time':
             continue
         color = hover_colors.get(
             trace.name, fallback_colors[index % len(fallback_colors)])
         trace.update(
-            hovertemplate=hover_value_with_unit(figure, trace) + '<extra></extra>',
+            hovertemplate=(
+                trace.hovertemplate or hover_value_with_unit(figure, trace) + '<extra></extra>'
+            ),
             hoverlabel=dict(
                 bgcolor=color,
                 bordercolor=color,
@@ -775,86 +799,77 @@ def make_ensemble_plot(de, df, unit_system='metric'):
                ],
     )
 
-    dat = pd.DataFrame()
-    for key in de_hourly.columns.tolist():
-        if key.startswith('apparent_temperature_'):
-            tmp = pd.DataFrame(
-                {'time': de_hourly['time'], 'dat': de_hourly[key]})
-            dat = pd.concat([dat, tmp], ignore_index=True)
-    e_fig.add_trace(
-        go.Box(
-            x=dat['time'], y=dat['dat'],
-        ),
-        secondary_y=False, row=1, col=1,
+    hourly = de_hourly.set_index('time')
+    variables = (
+        'apparent_temperature', 'cloud_cover', 'precipitation',
+        'wind_speed_10m', 'wind_gusts_10m', 'pressure_msl',
     )
+    legend_groups = set()
+    temperature_columns = []
+    for row, variable in enumerate(variables, start=1):
+        columns = [
+            column for column in hourly
+            if column.partition('_member')[0] == variable
+        ]
+        members = hourly[columns].apply(
+            pd.to_numeric, errors='coerce').dropna(axis=1, how='all')
+        if members.empty:
+            continue
+        if row == 1:
+            temperature_columns = list(members.columns)
+
+        for _, values in members.items():
+            e_fig.add_trace(
+                go.Scatter(
+                    x=values.index, y=values, mode='lines',
+                    name='Ensemble members', hoverinfo='skip',
+                    legendgroup='ensemble_members', legendrank=0, zorder=-1,
+                    showlegend='ensemble_members' not in legend_groups,
+                    line=dict(color='lightgray', width=1), opacity=0.24,
+                ),
+                row=row, col=1,
+            )
+            legend_groups.add('ensemble_members')
+
+        unit = (hourly_units.get(variable) or '').strip()
+        suffix = f' {unit}' if unit else ''
+        bounds = members.quantile([0.10, 0.90], axis=1).T
+        band = make_percentile_band(bounds)
+        if band is not None:
+            band.update(
+                legendgroup='ensemble_band',
+                showlegend='ensemble_band' not in legend_groups,
+            )
+            e_fig.add_trace(band, row=row, col=1)
+            legend_groups.add('ensemble_band')
+            e_fig.add_trace(
+                go.Scatter(
+                    x=hourly.index, y=bounds[0.90], mode='lines',
+                    name='Ensemble P10–P90', line=dict(width=0),
+                    legendgroup='ensemble_band', showlegend=False,
+                    customdata=np.column_stack((bounds[0.10], members.count(axis=1))),
+                    hovertemplate=(
+                        f'P10 %{{customdata[0]:.2~f}}{suffix}<br>'
+                        f'P90 %{{y:.2~f}}{suffix}<br>'
+                        'Members %{customdata[1]:.0f}<extra></extra>'
+                    ),
+                ),
+                row=row, col=1,
+            )
+        e_fig.add_trace(
+            go.Scatter(
+                x=hourly.index, y=members.mean(axis=1), mode='lines',
+                name='Ensemble mean', legendgroup='ensemble_mean', legendrank=2,
+                showlegend='ensemble_mean' not in legend_groups, zorder=2,
+                line=dict(color='firebrick', width=2.5),
+                hovertemplate=f'Mean %{{y:.2~f}}{suffix}<extra></extra>',
+            ),
+            row=row, col=1,
+        )
+        legend_groups.add('ensemble_mean')
 
     e_fig.add_hline(
         y=freezing, row=1, col=1, opacity=0.5, line=dict(color='rgb(0,0,255)')
-    )
-
-    dat = pd.DataFrame()
-    for key in de_hourly.columns.tolist():
-        if key.startswith('cloud_cover_'):
-            tmp = pd.DataFrame(
-                {'time': de_hourly['time'], 'dat': de_hourly[key]})
-            dat = pd.concat([dat, tmp], ignore_index=True)
-    e_fig.add_trace(
-        go.Box(
-            x=dat['time'], y=dat['dat'],
-        ),
-        secondary_y=False, row=2, col=1,
-    )
-
-    dat = pd.DataFrame()
-    for key in de_hourly.columns.tolist():
-        if key.startswith('precipitation_'):
-            tmp = pd.DataFrame(
-                {'time': de_hourly['time'], 'dat': de_hourly[key]})
-            dat = pd.concat([dat, tmp], ignore_index=True)
-    e_fig.add_trace(
-        go.Box(
-            x=dat['time'], y=dat['dat'],
-        ),
-        secondary_y=False, row=3, col=1,
-    )
-
-    dat = pd.DataFrame()
-    for key in de_hourly.columns.tolist():
-        if key.startswith('wind_speed_10m_'):
-            tmp = pd.DataFrame(
-                {'time': de_hourly['time'], 'dat': de_hourly[key]})
-            dat = pd.concat([dat, tmp], ignore_index=True)
-    e_fig.add_trace(
-        go.Box(
-            x=dat['time'], y=dat['dat'],
-        ),
-        secondary_y=False, row=4, col=1,
-    )
-
-    dat = pd.DataFrame()
-    for key in de_hourly.columns.tolist():
-        if key.startswith('wind_gusts_10m_'):
-            tmp = pd.DataFrame(
-                {'time': de_hourly['time'], 'dat': de_hourly[key]})
-            dat = pd.concat([dat, tmp], ignore_index=True)
-    e_fig.add_trace(
-        go.Box(
-            x=dat['time'], y=dat['dat'],
-        ),
-        secondary_y=False, row=4, col=1,
-    )
-
-    dat = pd.DataFrame()
-    for key in de_hourly.columns.tolist():
-        if key.startswith('pressure_msl_'):
-            tmp = pd.DataFrame(
-                {'time': de_hourly['time'], 'dat': de_hourly[key]})
-            dat = pd.concat([dat, tmp], ignore_index=True)
-    e_fig.add_trace(
-        go.Box(
-            x=dat['time'], y=dat['dat'],
-        ),
-        secondary_y=False, row=5, col=1,
     )
 
     e_fig.add_vline(
@@ -879,9 +894,7 @@ def make_ensemble_plot(de, df, unit_system='metric'):
             ss = row['sunset']
 
     layout = {
-        'legend_tracegroupgap': 90,
         'height': 1300,
-        'barmode': 'stack',
         'margin': dict(
             l=FORECAST_PLOT_MARGIN_LEFT,
             r=FORECAST_PLOT_MARGIN_RIGHT,
@@ -907,12 +920,16 @@ def make_ensemble_plot(de, df, unit_system='metric'):
         },
         'xaxis5': {
             'anchor': 'y9',
+            'showticklabels': False,
+        },
+        'xaxis6': {
+            'anchor': 'y11',
             'showticklabels': True,
         },
         'yaxis': {
             'anchor': 'x',
             'ticksuffix': hourly_units['apparent_temperature'],
-            'title': 'Temperature',
+            'title': 'Feels Like',
         },
         'yaxis2': {
             'anchor': 'x',
@@ -958,9 +975,9 @@ def make_ensemble_plot(de, df, unit_system='metric'):
         },
         'yaxis9': {
             'anchor': 'x5',
-            'ticksuffix': hourly_units['pressure_msl'],
+            'ticksuffix': hourly_units['wind_gusts_10m'],
             'rangemode': 'nonnegative',
-            'title': 'Pressure',
+            'title': 'Wind Gusts',
         },
         'yaxis10': {
             'anchor': 'x5',
@@ -970,22 +987,20 @@ def make_ensemble_plot(de, df, unit_system='metric'):
         },
         'yaxis11': {
             'anchor': 'x6',
+            'ticksuffix': hourly_units['pressure_msl'],
             'rangemode': 'nonnegative',
-            'title': 'Air Quality',
+            'title': 'Pressure',
         },
         'legend': dict(
             orientation="h",
-            groupclick='toggleitem',
+            groupclick='togglegroup',
         ),
     }
     e_fig.update_layout(**layout)
     configure_forecast_hover(
         e_fig,
         de_hourly,
-        [
-            column for column in de_hourly.columns
-            if column.startswith('apparent_temperature_')
-        ],
+        temperature_columns,
     )
     add_daily_forecast_header(e_fig, df, unit_system)
     return e_fig
@@ -1009,17 +1024,23 @@ def make_historical_plot(historical, variables, start_month=1, unit_system='metr
     daily['season'] = daily['time'].apply(
         lambda t: t.year if t.month >= start_month else t.year - 1)
 
+    # Keep February 29 distinct even when February is in the next calendar year.
+    base_year = 2000 if start_month <= 2 else 1999
+
     def season_plot_time(t):
-        base = t.replace(year=2000)
-        if t.month < start_month:
-            base = base + pd.DateOffset(years=1)
-        return base
+        return t.replace(year=base_year + int(t.month < start_month))
 
     daily['plot_time'] = daily['time'].apply(season_plot_time)
 
     now = pd.Timestamp.now('UTC')
     current_season = now.year if now.month >= start_month else now.year - 1
     seasons = sorted(daily['season'].unique())
+    historical_dates = daily.loc[daily['season'] != current_season, 'time'].dropna()
+    historical_label = 'Historical'
+    if not historical_dates.empty:
+        first_year, last_year = historical_dates.min().year, historical_dates.max().year
+        year_range = str(first_year) if first_year == last_year else f'{first_year}–{last_year}'
+        historical_label = f'Historical {year_range}'
     row_count = max(1, len(variables))
 
     h_fig = make_subplots(
@@ -1029,7 +1050,12 @@ def make_historical_plot(historical, variables, start_month=1, unit_system='metr
         vertical_spacing=0.05,
     )
 
+    legend_groups = set()
     for row, variable in enumerate(variables, start=1):
+        historical_values = []
+        average_values = variable not in {
+            'weather_code', 'wind_direction_10m_dominant', 'sunrise', 'sunset',
+        }
         for season in seasons:
             year_data = daily[daily['season'] == season].sort_values('time')
             if year_data.empty:
@@ -1042,27 +1068,82 @@ def make_historical_plot(historical, variables, start_month=1, unit_system='metr
             season_label = f"{season}-{season + 1}" if start_month != 1 else str(
                 season)
             is_current = season == current_season
+            legend_group = 'current' if is_current else 'historical'
+            if not is_current and average_values:
+                values = pd.to_numeric(year_data[variable], errors='coerce')
+                historical_values.append(
+                    pd.Series(values.to_numpy(), index=year_data['plot_time']))
             h_fig.add_trace(
                 go.Scatter(
                     x=year_data['plot_time'],
                     y=year_data[variable],
                     mode='lines',
-                    name=season_label,
+                    name=f'Current {season_label}' if is_current else historical_label,
+                    meta=season_label,
+                    legendgroup=legend_group,
+                    showlegend=legend_group not in legend_groups,
+                    legendrank=2 if is_current else 0,
+                    zorder=2 if is_current else -1,
                     line=dict(
                         color='firebrick' if is_current else 'lightgray', width=3 if is_current else 1),
-                    opacity=1.0 if is_current else 0.4,
+                    opacity=1.0 if is_current else 0.24,
                 ),
                 row=row,
                 col=1,
             )
+            legend_groups.add(legend_group)
 
-    x_start = pd.Timestamp(f"2000-{start_month:02d}-01")
+        if historical_values:
+            by_date = pd.concat(historical_values).groupby(level=0)
+            mean = by_date.mean()
+            if mean.notna().any():
+                dates = pd.date_range(mean.index.min(), mean.index.max())
+                bounds = by_date.quantile([0.10, 0.90]).unstack().reindex(dates)
+                seasons_per_date = by_date.count().reindex(dates, fill_value=0)
+                unit = daily_units.get(variable) or ''
+                suffix = f' {unit.strip()}' if unit else ''
+
+                band = make_percentile_band(bounds)
+                if band is not None:
+                    band.update(
+                        legendgroup='historical_band',
+                        showlegend='historical_band' not in legend_groups,
+                    )
+                    h_fig.add_trace(band, row=row, col=1)
+                    legend_groups.add('historical_band')
+                h_fig.add_trace(
+                    go.Scatter(
+                        x=dates, y=bounds[0.90], mode='lines',
+                        name='Historical P10–P90', line=dict(width=0),
+                        legendgroup='historical_band', showlegend=False, zorder=0,
+                        customdata=np.column_stack((bounds[0.10], seasons_per_date)),
+                        hovertemplate=(
+                            '%{x|%b %d}<br>'
+                            f'P10 %{{customdata[0]:.2~f}}{suffix}<br>'
+                            f'P90 %{{y:.2~f}}{suffix}<br>'
+                            'Seasons %{customdata[1]:.0f}'
+                            '<extra>Historical range</extra>'
+                        ),
+                    ),
+                    row=row,
+                    col=1,
+                )
+                h_fig.add_trace(
+                    go.Scatter(
+                        x=mean.index, y=mean, mode='lines',
+                        name='Historical mean', meta='Historical mean',
+                        legendgroup='historical', showlegend=False, zorder=1,
+                        line=dict(color='#9a9a9a', width=2),
+                    ),
+                    row=row, col=1,
+                )
+
+    x_start = pd.Timestamp(f"{base_year}-{start_month:02d}-01")
     x_end = x_start + pd.DateOffset(years=1) - pd.Timedelta(days=1)
 
     layout = {
         'hovermode': 'x',
         'hoverlabel': dict(bgcolor='rgba(255,255,255,0.5)'),
-        'legend_tracegroupgap': 90,
         'height': 400 + 250 * row_count,
         'xaxis': {
             'title': 'Day of Year',
@@ -1074,7 +1155,7 @@ def make_historical_plot(historical, variables, start_month=1, unit_system='metr
             'title': variables[0].replace('_', ' ').title(),
             'ticksuffix': daily_units.get(variables[0], ''),
         },
-        'legend': dict(orientation='h', groupclick='toggleitem'),
+        'legend': dict(orientation='h', groupclick='togglegroup'),
     }
 
     for row in range(2, row_count + 1):
@@ -1085,7 +1166,12 @@ def make_historical_plot(historical, variables, start_month=1, unit_system='metr
 
     h_fig.update_layout(**layout)
     for trace in h_fig.data:
-        trace.hovertemplate = '%{x}<br>' + hover_value_with_unit(h_fig, trace)
+        if trace.hoverinfo == 'skip' or trace.hovertemplate is not None:
+            continue
+        trace.hovertemplate = (
+            '%{x}<br>' + hover_value_with_unit(h_fig, trace)
+            + f'<extra>{trace.meta}</extra>'
+        )
     return h_fig
 
 
@@ -1286,8 +1372,12 @@ def render_point_forecast_tool(unit_system='metric', browser_location=None):
         except RuntimeError as e:
             st.error(f"Forecast data could not be fetched: {e}")
 
-    if ('df' in st.session_state and 'de' in st.session_state
-            and st.session_state.get('point_figure_units') != unit_system):
+    ensemble_figure = st.session_state.get('e_fig')
+    if ('df' in st.session_state and 'de' in st.session_state and (
+        st.session_state.get('point_figure_units') != unit_system
+        or ensemble_figure is None
+        or (ensemble_figure.data and ensemble_figure.data[0].type == 'box')
+    )):
         store_point_forecast(
             st.session_state['df'], st.session_state['de'],
             st.session_state.get('aq'), unit_system,

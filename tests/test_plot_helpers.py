@@ -3,6 +3,7 @@ import base64
 from html import escape
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -145,6 +146,118 @@ class PlotHelperTests(unittest.TestCase):
         self.assertEqual(100, shown.loc[0, "precipitation_probability"])
         self.assertEqual(0, metric.loc[0, "apparent_temperature_member01"])
         self.assertEqual(2.54, metric.loc[0, "snowfall"])
+
+    def test_historical_statistics_align_leap_day_and_use_plotted_totals(self):
+        make_historical_plot = self._load_function(
+            "make_historical_plot",
+            {
+                "go": go,
+                "make_subplots": make_subplots,
+                "make_percentile_band": self._load_function("make_percentile_band", {"go": go}),
+                "weather_for_display": weather_for_display,
+                "hover_value_with_unit": self._load_function("hover_value_with_unit"),
+            },
+        )
+        daily = pd.DataFrame({
+            "time": [
+                "2019-02-26", "2019-02-28", "2020-02-26",
+                "2020-02-28", "2020-02-29", "2026-02-28",
+            ],
+            "temperature_2m_max": [np.nan, 10, 8, 14, 99, 50],
+            "precipitation_sum": [1, 1, 3, 1, 2, 80],
+        })
+
+        with patch.object(pd.Timestamp, "now", return_value=pd.Timestamp("2026-02-28", tz="UTC")):
+            figure = make_historical_plot(
+                {"daily": daily}, ["temperature_2m_max", "precipitation_sum"], start_month=3)
+
+        temperature, precipitation = [
+            trace for trace in figure.data if trace.name == "Historical mean"
+        ]
+        self.assertEqual(
+            list(pd.to_datetime(["2000-02-26", "2000-02-28", "2000-02-29"])),
+            list(temperature.x),
+        )
+        self.assertEqual([8, 12, 99], list(temperature.y))
+        self.assertEqual([2, 3, 6], list(precipitation.y))
+        self.assertEqual("historical", temperature.legendgroup)
+        self.assertFalse(temperature.showlegend)
+
+        temp_band, precip_band = [
+            trace for trace in figure.data if trace.name == "Historical P10–P90"
+        ]
+        self.assertEqual(list(pd.date_range("2000-02-26", "2000-02-29")), list(temp_band.x))
+        np.testing.assert_allclose(temp_band.y, [8, np.nan, 13.6, 99])
+        np.testing.assert_allclose(temp_band.customdata[:, 0], [8, np.nan, 10.4, 99])
+        np.testing.assert_array_equal(temp_band.customdata[:, 1], [1, 0, 2, 1])
+        np.testing.assert_allclose(precip_band.y, [2.8, np.nan, 3.8, 6])
+        np.testing.assert_allclose(precip_band.customdata[:, 0], [1.2, np.nan, 2.2, 6])
+        self.assertEqual("historical_band", temp_band.legendgroup)
+        self.assertFalse(temp_band.showlegend)
+        self.assertIn("Seasons %{customdata[1]:.0f}", temp_band.hovertemplate)
+        temp_fill, precip_fill = [trace for trace in figure.data if trace.fill == "toself"]
+        start, end = pd.Timestamp("2000-02-28"), pd.Timestamp("2000-02-29")
+        self.assertEqual([start, end, end, start, None], list(temp_fill.x))
+        self.assertEqual("historical_band", temp_fill.legendgroup)
+        self.assertEqual("historical_band", precip_fill.legendgroup)
+        self.assertTrue(temp_fill.showlegend)
+        self.assertFalse(precip_fill.showlegend)
+        historical_year = next(
+            trace for trace in figure.data
+            if trace.showlegend and trace.legendgroup == "historical"
+        )
+        self.assertLess(historical_year.zorder, temp_fill.zorder)
+        self.assertLess(temp_fill.zorder, temperature.zorder)
+        self.assertEqual(3, sum(bool(trace.showlegend) for trace in figure.data))
+
+    def test_ensemble_ranges_use_available_members_at_each_hour(self):
+        make_ensemble_plot = self._load_function(
+            "make_ensemble_plot",
+            {
+                "go": go,
+                "make_subplots": make_subplots,
+                "make_percentile_band": self._load_function("make_percentile_band", {"go": go}),
+                "weather_for_display": weather_for_display,
+                "display_measurement": display_measurement,
+                "configure_forecast_hover": lambda *args: None,
+                "add_daily_forecast_header": lambda *args: None,
+                "FORECAST_PLOT_MARGIN_LEFT": 72,
+                "FORECAST_PLOT_MARGIN_RIGHT": 24,
+            },
+        )
+        times = pd.date_range("2026-11-27", periods=5, freq="h")
+        hourly = pd.DataFrame({
+            "time": times,
+            "apparent_temperature": [0, 0, np.nan, 5, 3],
+            "apparent_temperature_member01": [10, 4, np.nan, 15, 13],
+            "apparent_temperature_member02": [20, np.nan, np.nan, 25, 23],
+            "precipitation_member01": 25.4,
+            "precipitation_probability_member01": 100.0,
+            "wind_speed_10m_member01": 16.09344,
+            "wind_gusts_10m_member01": 32.18688,
+            "pressure_msl_member01": 1013.25,
+        })
+        figure = make_ensemble_plot(
+            {"hourly": hourly}, {"daily": pd.DataFrame(), "current": {"time": times[1]}},
+            unit_system="imperial",
+        )
+
+        means = {trace.yaxis: trace for trace in figure.data if trace.legendgroup == "ensemble_mean"}
+        np.testing.assert_allclose(means["y"].y, [50, 35.6, np.nan, 59, 55.4])
+        np.testing.assert_allclose(means["y5"].y, [1] * len(times))
+        np.testing.assert_allclose(means["y7"].y, [10] * len(times))
+        np.testing.assert_allclose(means["y9"].y, [20] * len(times))
+        band_values = next(trace for trace in figure.data if trace.name == "Ensemble P10–P90")
+        np.testing.assert_allclose(band_values.y, [64.4, 38.48, np.nan, 73.4, 69.8])
+        np.testing.assert_allclose(band_values.customdata[:, 0], [35.6, 32.72, np.nan, 44.6, 41.0])
+        np.testing.assert_array_equal(band_values.customdata[:, 1], [3, 2, 0, 3, 3])
+        band = next(trace for trace in figure.data if trace.fill == "toself")
+        self.assertEqual(list(times[:2]) + list(times[:2][::-1]) + [None], list(band.x[:5]))
+        self.assertEqual(
+            {"ensemble_members", "ensemble_band", "ensemble_mean"},
+            {trace.legendgroup for trace in figure.data if trace.showlegend},
+        )
+        self.assertEqual("inHg", figure.layout.yaxis11.ticksuffix)
 
     def test_daily_weather_symbol_maps_wmo_conditions(self):
         daily_weather_symbol = self._load_function("daily_weather_symbol")
