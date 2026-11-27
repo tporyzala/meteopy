@@ -2,6 +2,7 @@
 import base64
 import os
 from datetime import datetime, timedelta
+from html import escape
 from pathlib import Path
 
 import streamlit as st
@@ -42,7 +43,7 @@ SIDEBAR_GRAPHIC_PATH = Path(__file__).resolve(
 WEATHER_ICON_DIR = Path(__file__).resolve().parent / 'assets' / 'weather'
 FORECAST_PLOT_MARGIN_LEFT = 72
 FORECAST_PLOT_MARGIN_RIGHT = 24
-FORECAST_PLOT_DOMAIN_WIDTH_PERCENT = 94
+FORECAST_HEADER_HEIGHT = 118
 LOCATION_MARKER_PANE = 'selected-location-marker'
 TOOL_OPTIONS = {
     'point': 'Point Forecast',
@@ -253,7 +254,7 @@ def daily_forecast_range(daily):
     days = pd.to_datetime(daily['time'], errors='coerce').dropna()
     if days.empty:
         return None
-    return [days.min().normalize(), days.max().normalize() + pd.Timedelta(days=1)]
+    return [days.min().normalize(), days.max().normalize() + pd.DateOffset(days=1)]
 
 
 def weather_icon_data_uri(icon_name):
@@ -262,35 +263,69 @@ def weather_icon_data_uri(icon_name):
     return f'data:image/svg+xml;base64,{encoded}'
 
 
-def daily_weather_card_html(date, icon_uri, description, temperatures=''):
-    return (
-        '<div class="daily-weather-card">'
-        '<div class="daily-weather-date">'
-        f'<span class="daily-weather-weekday">{date:%a}</span>'
-        f'<span class="daily-weather-calendar"> {date.month:02d}/{date.day:02d}</span>'
-        '</div>'
-        f'<img class="daily-weather-icon" src="{icon_uri}" alt="{description}">'
-        f'<div class="daily-weather-description">{description}</div>'
-        f'{temperatures}'
-        '</div>'
-    )
+def daily_weather_card_image(date, icon_uri, description, high='', low=''):
+    # Plotly gives the SVG a viewport as wide as one calendar day.
+    description, high, low = escape(description), escape(high), escape(low)
+    temperatures = f'{high} / {low}' if high and low else ''
+    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" font-family="system-ui, sans-serif"
+        text-anchor="middle" fill="#334155">
+        <title>{date:%a %m/%d} · {description} {temperatures}</title>
+        <style>
+            .compact {{ display: none; }}
+            @media (max-width: 100px) {{
+                .full {{ display: none; }}
+                .compact {{ display: inline; font-size: 11px; }}
+            }}
+            @media (max-width: 38px) {{
+                .compact {{ font-size: 9px; }}
+            }}
+            @media (max-width: 24px) {{
+                .compact {{ font-size: 8px; }}
+            }}
+        </style>
+        <rect width="100%" height="100%" fill="#f6f8fa" stroke="#cbd5e1"/>
+        <image href="{icon_uri}" x="10%" y="29%" width="80%" height="36%"/>
+        <g class="full">
+            <text x="50%" y="19%" font-size="13" font-weight="650">{date:%a %m/%d}</text>
+            <text x="50%" y="76%" font-size="11">{description}</text>
+            <text x="50%" y="92%" font-size="11" fill="#526681">{temperatures}</text>
+        </g>
+        <g class="compact">
+            <text x="50%" y="13%" font-weight="650">{date:%a}</text>
+            <text x="50%" y="26%">{date:%m/%d}</text>
+            <text x="50%" y="79%" fill="#526681">{high}</text>
+            <text x="50%" y="92%" fill="#526681">{low}</text>
+        </g>
+    </svg>'''
+    return 'data:image/svg+xml;base64,' + base64.b64encode(
+        svg.encode('utf-8')).decode('ascii')
 
 
-def render_daily_forecast_strip(forecast):
+def add_daily_forecast_header(figure, forecast):
     daily = forecast.get('daily')
-    if daily is None or daily.empty or 'time' not in daily.columns:
+    plot_range = daily_forecast_range(daily)
+    if plot_range is None:
         return
 
+    figure.update_xaxes(type='date', range=plot_range)
+    layout = figure.layout
+    plot_height = layout.height - layout.margin.t - layout.margin.b
+    header_height = FORECAST_HEADER_HEIGHT / plot_height
+    figure.update_layout(
+        height=layout.height + FORECAST_HEADER_HEIGHT,
+        margin_t=layout.margin.t + FORECAST_HEADER_HEIGHT,
+    )
+
     daily_units = forecast.get('daily_units', {})
-    temperature_unit = daily_units.get('temperature_2m_max', '')
+    temperature_unit = daily_units.get('temperature_2m_max') or ''
     wind_unit = daily_units.get(
         'windspeed_10m_max', daily_units.get('wind_speed_10m_max', 'km/h'))
-    cards = []
 
     for _, day in daily.iterrows():
         date = pd.to_datetime(day.get('time'), errors='coerce')
         if pd.isna(date):
             continue
+        start = date.normalize()
 
         weather_code = day.get('weathercode', day.get('weather_code'))
         wind_speed = day.get('windspeed_10m_max', day.get('wind_speed_10m_max'))
@@ -300,106 +335,25 @@ def render_daily_forecast_strip(forecast):
 
         high = day.get('temperature_2m_max')
         low = day.get('temperature_2m_min')
-        temperatures = ''
+        high_label = low_label = ''
         if not pd.isna(high) and not pd.isna(low):
-            temperatures = (
-                f'<div class="daily-weather-temperatures">'
-                f'<span class="daily-weather-temperature-value">'
-                f'{float(high):.0f}{temperature_unit}</span>'
-                f'<span class="daily-weather-temperature-separator"> / </span>'
-                f'<span class="daily-weather-temperature-value">'
-                f'{float(low):.0f}{temperature_unit}</span>'
-                f'</div>'
-            )
-
-        cards.append(daily_weather_card_html(
-            date,
-            weather_icon_data_uri(icon_name),
-            description,
-            temperatures,
-        ))
-
-    if not cards:
-        return
-
-    st.html(
-        f'''<style>
-            .daily-weather-frame {{
-                box-sizing: border-box;
-                padding-left: {FORECAST_PLOT_MARGIN_LEFT}px;
-                padding-right: {FORECAST_PLOT_MARGIN_RIGHT}px;
-                margin: 0.35rem 0;
-            }}
-            .daily-weather-strip {{
-                display: grid;
-                grid-template-columns: repeat({len(cards)}, minmax(0, 1fr));
-                width: {FORECAST_PLOT_DOMAIN_WIDTH_PERCENT}%;
-                height: 118px;
-                border: 1px solid rgba(148, 163, 184, 0.45);
-                border-radius: 0.35rem 0.35rem 0 0;
-                overflow: hidden;
-                background: rgba(248, 250, 252, 0.86);
-            }}
-            .daily-weather-card {{
-                box-sizing: border-box;
-                height: 100%;
-                min-width: 0;
-                padding: 0.4rem 0.15rem 0.45rem;
-                text-align: center;
-                border-right: 1px solid rgba(148, 163, 184, 0.35);
-            }}
-            .daily-weather-card:last-child {{ border-right: 0; }}
-            .daily-weather-date {{
-                color: #334155;
-                font-size: 0.72rem;
-                font-weight: 650;
-                white-space: nowrap;
-            }}
-            .daily-weather-icon {{
-                display: block;
-                width: 38px;
-                height: 38px;
-                margin: 0.25rem auto 0.12rem;
-            }}
-            .daily-weather-description {{
-                min-height: 2em;
-                color: #334155;
-                font-size: 0.68rem;
-                line-height: 1;
-            }}
-            .daily-weather-temperatures {{
-                margin-top: 0.2rem;
-                color: #64748b;
-                font-size: 0.65rem;
-                white-space: nowrap;
-            }}
-            @media (max-width: 640px) {{
-                .daily-weather-frame {{ margin-top: 0.2rem; }}
-                .daily-weather-strip {{ height: 72px; }}
-                .daily-weather-card {{ padding: 0.28rem 0.04rem 0.3rem; }}
-                .daily-weather-date {{ font-size: 0.55rem; }}
-                .daily-weather-calendar,
-                .daily-weather-description {{ display: none; }}
-                .daily-weather-icon {{
-                    width: min(24px, 80%);
-                    height: 24px;
-                    margin: 0.12rem auto 0.05rem;
-                }}
-                .daily-weather-temperatures {{
-                    display: block;
-                    margin-top: 0.08rem;
-                    font-size: 0.44rem;
-                    line-height: 1.05;
-                    white-space: normal;
-                }}
-                .daily-weather-temperature-value {{ display: block; }}
-                .daily-weather-temperature-separator {{ display: none; }}
-            }}
-        </style>
-<div class="daily-weather-frame">
-<div class="daily-weather-strip">{''.join(cards)}</div>
-</div>''',
-    )
+            high_label = f'{float(high):.0f}{temperature_unit}'
+            low_label = f'{float(low):.0f}{temperature_unit}'
+        figure.add_layout_image(
+            source=daily_weather_card_image(
+                start, weather_icon_data_uri(icon_name), description,
+                high_label, low_label,
+            ),
+            xref='x',
+            x=start,
+            xanchor='left',
+            sizex=pd.Timedelta(days=1) // pd.Timedelta(milliseconds=1),
+            yref='paper',
+            y=1 + header_height,
+            yanchor='top',
+            sizey=header_height,
+            sizing='stretch',
+        )
 
 
 def apply_value_box_hover(figure):
@@ -781,9 +735,7 @@ def make_forecast_plot(df, aq=None):
         df_hourly,
         ['temperature_2m', 'apparent_temperature', 'dew_point_2m'],
     )
-    plot_range = daily_forecast_range(df_daily)
-    if plot_range is not None:
-        f_fig.update_xaxes(range=plot_range)
+    add_daily_forecast_header(f_fig, df)
     return f_fig
 
 
@@ -1019,9 +971,7 @@ def make_ensemble_plot(de, df):
             if column.startswith('apparent_temperature_')
         ],
     )
-    plot_range = daily_forecast_range(df_daily)
-    if plot_range is not None:
-        e_fig.update_xaxes(range=plot_range)
+    add_daily_forecast_header(e_fig, df)
     return e_fig
 
 
@@ -1313,39 +1263,34 @@ def render_point_forecast_tool():
         with tab_obj:
             if tab_name == 'Forecast':
                 if 'f_fig' in st.session_state:
-                    with st.container(gap=None):
-                        render_daily_forecast_strip(st.session_state['df'])
-                        st.plotly_chart(
-                            configure_forecast_hover(
-                                st.session_state['f_fig'],
-                                st.session_state['df']['hourly'],
-                                [
-                                    'temperature_2m',
-                                    'apparent_temperature',
-                                    'dew_point_2m',
-                                ],
-                            ),
-                            width='stretch',
-                        )
+                    st.plotly_chart(
+                        configure_forecast_hover(
+                            st.session_state['f_fig'],
+                            st.session_state['df']['hourly'],
+                            [
+                                'temperature_2m',
+                                'apparent_temperature',
+                                'dew_point_2m',
+                            ],
+                        ),
+                        width='stretch',
+                    )
                 else:
                     st.info('Forecast is ready after you click Fetch Forecast!')
             elif tab_name == 'Ensemble':
                 if 'e_fig' in st.session_state:
-                    with st.container(gap=None):
-                        render_daily_forecast_strip(st.session_state['df'])
-                        st.plotly_chart(
-                            configure_forecast_hover(
-                                st.session_state['e_fig'],
-                                st.session_state['de']['hourly'],
-                                [
-                                    column
-                                    for column in st.session_state['de']['hourly'].columns
-                                    if column.startswith(
-                                        'apparent_temperature_')
-                                ],
-                            ),
-                            width='stretch',
-                        )
+                    st.plotly_chart(
+                        configure_forecast_hover(
+                            st.session_state['e_fig'],
+                            st.session_state['de']['hourly'],
+                            [
+                                column
+                                for column in st.session_state['de']['hourly'].columns
+                                if column.startswith('apparent_temperature_')
+                            ],
+                        ),
+                        width='stretch',
+                    )
                 else:
                     st.info('Ensemble is ready after you click Fetch Forecast!')
             elif tab_name == 'Historical':

@@ -1,4 +1,6 @@
 import ast
+import base64
+from html import escape
 from pathlib import Path
 import unittest
 
@@ -65,20 +67,51 @@ class PlotHelperTests(unittest.TestCase):
         self.assertIn("%a", time_trace.hovertemplate)
         self.assertIn("%-I%p", time_trace.hovertemplate)
 
-    def test_daily_weather_card_is_a_continuous_html_fragment(self):
-        daily_weather_card_html = self._load_function(
-            "daily_weather_card_html")
+    def test_daily_cards_follow_calendar_days_on_the_shared_axis(self):
+        add_daily_forecast_header = self._load_function(
+            "add_daily_forecast_header",
+            {
+                "FORECAST_HEADER_HEIGHT": 118,
+                "daily_forecast_range": self._load_function("daily_forecast_range"),
+                "daily_weather_symbol": self._load_function("daily_weather_symbol"),
+                "daily_weather_card_image": self._load_function(
+                    "daily_weather_card_image", {"base64": base64, "escape": escape}
+                ),
+                "weather_icon_data_uri": self._load_function(
+                    "weather_icon_data_uri",
+                    {"base64": base64, "WEATHER_ICON_DIR": ROOT / "assets" / "weather"},
+                ),
+            },
+        )
+        figure = make_subplots(rows=2, cols=1, shared_xaxes=True)
+        figure.update_layout(height=500, margin=dict(t=16, b=40))
+        daily = pd.DataFrame({
+            "time": ["2026-09-06", "2026-09-08", "invalid"],
+            "weather_code": [0, 3, 0],
+            "temperature_2m_max": [25, 20, 22],
+            "temperature_2m_min": [19, 14, 15],
+        })
 
-        card = daily_weather_card_html(
-            pd.Timestamp("2026-09-06"),
-            "data:image/svg+xml;base64,example",
-            "Sunny",
-            '<div class="daily-weather-temperatures">25°C / 19°C</div>',
+        add_daily_forecast_header(
+            figure, {"daily": daily, "daily_units": {"temperature_2m_max": "°C"}}
         )
 
-        self.assertNotIn("\n", card)
-        self.assertTrue(card.startswith('<div class="daily-weather-card">'))
-        self.assertTrue(card.endswith("</div>"))
+        first, second = figure.layout.images
+        self.assertEqual(("x", "left", "paper"), (first.xref, first.xanchor, first.yref))
+        self.assertEqual(pd.Timestamp("2026-09-06"), first.x)
+        self.assertEqual(pd.Timestamp("2026-09-08"), second.x)
+        self.assertEqual(86_400_000, first.sizex)
+        self.assertAlmostEqual(1, first.y - first.sizey)
+        self.assertEqual(500 - 16, figure.layout.height - figure.layout.margin.t)
+        for axis in (figure.layout.xaxis, figure.layout.xaxis2):
+            self.assertEqual(
+                (pd.Timestamp("2026-09-06"), pd.Timestamp("2026-09-09")),
+                axis.range,
+            )
+        svg = base64.b64decode(first.source.split(",", 1)[1]).decode("utf-8")
+        self.assertIn("Sun 09/06", svg)
+        self.assertIn("Sunny", svg)
+        self.assertIn("25°C / 19°C", svg)
 
     def test_daily_weather_symbol_maps_wmo_conditions(self):
         daily_weather_symbol = self._load_function("daily_weather_symbol")
