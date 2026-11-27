@@ -32,6 +32,7 @@ from meteopy.RouteWeather.RouteWeather import (
     route_sun_daily,
     sample_route,
 )
+from meteopy.utils.browser_location import get_browser_location
 from meteopy.utils.units import KM_PER_MILE, display_measurement, weather_for_display
 
 st.set_page_config(layout='wide', page_title='Point Weather Forecasting')
@@ -1159,12 +1160,17 @@ def store_point_forecast(df, de, aq, unit_system):
     )
 
 
-def render_point_forecast_tool(unit_system='metric'):
+def render_point_forecast_tool(unit_system='metric', browser_location=None):
     render_header('Point Weather Forecasting')
+
+    if browser_location is not None and 'selected_location' not in st.session_state:
+        st.session_state['selected_location'] = list(browser_location)
+        st.session_state['point_initial_center'] = browser_location
 
     selected_location = st.session_state.get(
         'selected_location', DEFAULT_MAP_CENTER)
-    weather_map = create_weather_map(DEFAULT_MAP_CENTER, unit_system=unit_system)
+    weather_map = create_weather_map(
+        st.session_state.get('point_initial_center'), unit_system=unit_system)
     location_marker = create_location_marker(selected_location)
 
     cont1 = st.container(height=400)
@@ -1271,6 +1277,7 @@ def render_point_forecast_tool(unit_system='metric'):
         )
 
     if fetch_forecast:
+        st.session_state.setdefault('selected_location', selected_location)
         try:
             df = fetch_forcast(latitude, longitude)
             aq = fetch_airquality(latitude, longitude)
@@ -1334,6 +1341,7 @@ def render_point_forecast_tool(unit_system='metric'):
                         st.warning(
                             'Please select at least one historical output before fetching.')
                     else:
+                        st.session_state.setdefault('selected_location', selected_location)
                         try:
                             hist = fetch_historical(
                                 latitude, longitude, selected_vars, years_back)
@@ -1421,6 +1429,7 @@ def handle_route_map_change():
         return
 
     st.session_state['route_last_click_token'] = click_token
+    st.session_state.setdefault('route_initial_center', None)
     st.session_state.setdefault('route_waypoints', []).append(
         {
             'lat': clicked['lat'],
@@ -1526,8 +1535,13 @@ def render_route_path_status(route_path_label, waypoints):
         st.caption('Add at least two waypoints to draw a route.')
 
 
-def render_route_map(waypoints, route_path_label, unit_system='metric'):
-    route_map = create_weather_map(DEFAULT_MAP_CENTER, unit_system=unit_system)
+def render_route_map(waypoints, route_path_label, unit_system='metric',
+                     browser_location=None):
+    if browser_location is not None:
+        st.session_state.setdefault(
+            'route_initial_center', None if waypoints else browser_location)
+    route_map = create_weather_map(
+        st.session_state.get('route_initial_center'), unit_system=unit_system)
 
     with st.container(height=430):
         st_folium(
@@ -2388,7 +2402,7 @@ def render_route_results(unit_system='metric'):
     )
 
 
-def render_route_weather_tool(unit_system='metric'):
+def render_route_weather_tool(unit_system='metric', browser_location=None):
     render_header('Route Weather')
 
     st.session_state.setdefault('route_waypoints', [])
@@ -2396,7 +2410,7 @@ def render_route_weather_tool(unit_system='metric'):
 
     route_path_label, route_profile, openrouteservice_api_key = render_route_path_controls()
     clear_stale_route_path_cache(route_path_label)
-    render_route_map(waypoints, route_path_label, unit_system)
+    render_route_map(waypoints, route_path_label, unit_system, browser_location)
     render_route_waypoint_controls(waypoints)
     route_now = route_local_now()
     start_dt, end_dt, spacing_km, max_samples, anchor_times = render_route_timing_controls(
@@ -2550,8 +2564,10 @@ def render_sidebar_navigation(active_tool_key):
 
 tool_key = selected_tool_key()
 unit_system = render_sidebar_navigation(tool_key)
+with st.sidebar:
+    browser_location = get_browser_location()
 
 if tool_key == 'route':
-    render_route_weather_tool(unit_system)
+    render_route_weather_tool(unit_system, browser_location)
 else:
-    render_point_forecast_tool(unit_system)
+    render_point_forecast_tool(unit_system, browser_location)
